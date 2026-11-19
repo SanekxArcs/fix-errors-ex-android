@@ -1,0 +1,344 @@
+package com.sanekxarcs.fixerrors.ai
+
+import com.sanekxarcs.fixerrors.core.Actions
+import com.sanekxarcs.fixerrors.core.DEFAULT_GEMINI_MODEL
+import com.sanekxarcs.fixerrors.core.DEFAULT_LM_STUDIO_URL
+import com.sanekxarcs.fixerrors.core.DEFAULT_REQUEST_TIMEOUT_SECONDS
+import com.sanekxarcs.fixerrors.core.TextOps
+import com.sanekxarcs.fixerrors.data.ModelCaps
+import com.sanekxarcs.fixerrors.data.ModelLimitException
+import com.sanekxarcs.fixerrors.data.ModelLimits
+import com.sanekxarcs.fixerrors.data.Settings
+import com.sanekxarcs.fixerrors.data.Store
+import com.sanekxarcs.fixerrors.data.Tokens
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
+
+class AiResult(val text: String, val tokens: Tokens?)
+
+/** One provider attempt took longer than the configured timeout. Retryable. */
+class RequestTimeoutException(message: String) : Exception(message)
+
+/** Where one request is sent. */
+data class AiTarget(val provider: String, val model: String, val url: String = "") {
+    val displayName: String get() = if (provider == "lmstudio") "LM Studio" else "Gemini"
+}
+
+/** "Retry with another model": skips the configured provider and fallback. */
+sealed interface ModelOverride {
+    data object LmStudio : ModelOverride
+    data class Gemini(val model: String) : ModelOverride
+}
+
+/**
+ * Talks to Google Gemini and to LM Studio. A port of the request code in
+ * `extension for browsers/public/legacy-background.js`.
+ */
+object AiClient {
+    private const val GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+    private val MODEL_ID = Regex("^[a-zA-Z0-9._-]+$")
+    private val THINK_BLOCK = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
+
+    private class CachedCaps(val at: Long, val caps: ModelCaps)
+
+    private val capsCache = ConcurrentHashMap<String, CachedCaps>()
+
+    private class HttpResult(val code: Int, val body: String, val retryAfter: String?, val statusText: String) {
+        val ok: Boolean get() = code in 200..299
+        val json: JSONObject? by lazy { runCatching { JSONObject(body) }.getOrNull() }
+        val errorMessage: String? get() = json?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+    }
+
+    fun timeoutMs(settings: Settings): Long {
+        val seconds = settings.requestTimeoutSeconds
+        return (if (seconds >= 1) minOf(seconds, 300) else DEFAULT_REQUEST_TIMEOUT_SECONDS) * 1000L
+    }
+
+    fun primaryTarget(settings: Settings): AiTarget =
+        if (settings.aiProvider == "lmstudio") {
+            AiTarget("lmstudio", settings.lmStudioModel, settings.lmStudioUrl.ifBlank { DEFAULT_LM_STUDIO_URL })
+        } else {
+            AiTarget("gemini", settings.geminiModel.ifBlank { DEFAULT_GEMINI_MODEL })
+        }
+
+    fun fallbackTarget(settings: Settings): AiTarget? = when (settings.fallbackProvider) {
+        "gemini" -> settings.geminiFallbackModel.takeIf { it.isNotBlank() }?.let { AiTarget("gemini", it) }
+        "lmstudio" -> AiTarget("lmstudio", settings.fallbackLmStudioModel, settings.fallbackLmStudioUrl.ifBlank { DEFAULT_LM_STUDIO_URL })
+        else -> null
+    }
+
+    private fun limitKey(target: AiTarget) = ModelLimits.key(target.provider, target.model, target.url)
+
+    /** The provider that will be asked first, for the "Waiting for …" message. */
+    fun firstProviderName(settings: Settings, override: ModelOverride?): String = when (override) {
+        is ModelOverride.LmStudio -> "LM Studio"
+        is ModelOverride.Gemini -> "Gemini"
+        null -> primaryTarget(settings).displayName
+    }
+
+    // Each provider attempt gets its own deadline, so a stalled primary still leaves
+    // time for the fallback. Cancelling the coroutine stops everything.
+    suspend fun callConfigured(
+        text: String,
+        settings: Settings,
+        action: String,
+        context: String = "",
+        override: ModelOverride? = null,
+        onFallback: ((AiTarget) -> Unit)? = null,
+    ): AiResult {
+        val timeoutMs = timeoutMs(settings)
+        val primary = primaryTarget(settings)
+        var fallback = fallbackTarget(settings)
+        var target = primary
+        when (override) {
+            is ModelOverride.LmStudio -> {
+                target = fallback?.takeIf { it.provider == "lmstudio" }
+                    ?: primary.takeIf { it.provider == "lmstudio" }
+                    ?: throw Exception("Set up an LM Studio provider before retrying locally.")
+                fallback = null
+            }
+            is ModelOverride.Gemini -> {
+                if (override.model.isBlank()) throw Exception("Choose a retry model.")
+                target = AiTarget("gemini", override.model)
+                fallback = null
+            }
+            null -> Unit
+        }
+        if (fallback != null && limitKey(target) == limitKey(fallback)) fallback = null
+
+        suspend fun attempt(selection: AiTarget): AiResult = try {
+            withTimeout(timeoutMs) {
+                if (selection.provider == "lmstudio") {
+                    callLmStudio(text, selection.url, selection.model, action, context, timeoutMs)
+                } else {
+                    if (settings.geminiApiKey.isBlank()) throw Exception("Add your Gemini API key in the app settings before processing text.")
+                    callGemini(text, settings.geminiApiKey.trim(), action, selection.model, context, timeoutMs)
+                }
+            }
+        } catch (error: TimeoutCancellationException) {
+            val name = if (selection.provider == "lmstudio") "LM Studio" else "Gemini (${selection.model})"
+            throw RequestTimeoutException(
+                "$name did not respond within ${(timeoutMs / 1000.0).roundToInt()} seconds. Your text is unchanged; try again or choose another model."
+            )
+        }
+
+        try {
+            return attempt(target)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            val second = fallback ?: throw error
+            onFallback?.invoke(second)
+            try {
+                return attempt(second)
+            } catch (fallbackError: CancellationException) {
+                throw fallbackError
+            } catch (fallbackError: Exception) {
+                throw Exception("Primary: ${error.message} Fallback: ${fallbackError.message}")
+            }
+        }
+    }
+
+    /** A capacity problem or a timeout: worth offering "retry with another model". */
+    fun isRetryable(error: Throwable): Boolean =
+        error is RequestTimeoutException || TextOps.isCapacityError(error.message)
+
+    private fun buildPrompt(action: String, text: String, context: String): String {
+        if (action == Actions.AI_PROMPT) return text
+        val template = Store.promptFor(action)
+        if (action == Actions.REPLY_ASSIST) {
+            val contextPart = if (context.isNotEmpty()) "\n\nContext (surrounding conversation):\n\"$context\"" else ""
+            return "$template$contextPart\n\nText to refine:\n\"$text\""
+        }
+        return "$template\n\nText: \"$text\""
+    }
+
+    private suspend fun http(url: String, body: String?, timeoutMs: Long): HttpResult = coroutineScope {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        // Blocking socket calls ignore coroutine cancellation; closing the
+        // connection is what actually interrupts them.
+        val watcher = launch(Dispatchers.IO) {
+            try { awaitCancellation() } finally { runCatching { connection.disconnect() } }
+        }
+        try {
+            withContext(Dispatchers.IO) {
+                try {
+                    connection.connectTimeout = timeoutMs.toInt()
+                    connection.readTimeout = timeoutMs.toInt()
+                    if (body != null) {
+                        connection.requestMethod = "POST"
+                        connection.doOutput = true
+                        connection.setRequestProperty("Content-Type", "application/json")
+                        connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                    }
+                    val code = connection.responseCode
+                    val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                    val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                    HttpResult(code, text, connection.getHeaderField("Retry-After"), connection.responseMessage ?: "")
+                } catch (error: IOException) {
+                    // A cancel closes the socket, which surfaces here as an IOException.
+                    coroutineContext.ensureActive()
+                    throw IOException(networkMessage(url, error), error)
+                }
+            }
+        } finally {
+            watcher.cancel()
+        }
+    }
+
+    private fun networkMessage(url: String, error: IOException): String {
+        val host = runCatching { URL(url).host }.getOrNull() ?: "the server"
+        return "Could not reach $host (${error.message ?: error.javaClass.simpleName}). Check your internet connection."
+    }
+
+    private fun retrySeconds(response: HttpResult): Double {
+        val retry = response.retryAfter
+        if (!retry.isNullOrBlank()) {
+            retry.toDoubleOrNull()?.let { return it }
+            runCatching {
+                val date = ZonedDateTime.parse(retry, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+                return maxOf(0.0, (date - System.currentTimeMillis()) / 1000.0)
+            }
+        }
+        val details = response.json?.optJSONObject("error")?.optJSONArray("details")
+        if (details != null) {
+            for (i in 0 until details.length()) {
+                val delay = details.optJSONObject(i)?.optString("retryDelay").orEmpty()
+                Regex("^[0-9.]+").find(delay)?.value?.toDoubleOrNull()?.let { if (it > 0) return it }
+            }
+        }
+        return 60.0
+    }
+
+    /** The model's own input and output maximums. Cached for ten minutes. */
+    suspend fun geminiCaps(model: String, apiKey: String, timeoutMs: Long = 30_000): ModelCaps {
+        if (!MODEL_ID.matches(model)) throw Exception("Choose a valid Gemini model.")
+        capsCache[model]?.let { if (System.currentTimeMillis() - it.at < 600_000) return it.caps }
+        val response = http("$GEMINI_BASE/$model?key=$apiKey", null, timeoutMs)
+        if (!response.ok) {
+            if (response.code == 429) ModelLimits.rememberCooldown(ModelLimits.key("gemini", model), retrySeconds(response))
+            throw Exception(response.errorMessage ?: "Could not check this model's token limits. No text-generation request was sent.")
+        }
+        val input = response.json?.optLong("inputTokenLimit", 0L) ?: 0L
+        val output = response.json?.optLong("outputTokenLimit", 0L) ?: 0L
+        if (input <= 0 || output <= 0) {
+            throw ModelLimitException("Could not verify this model's token limits. No text-generation request was sent.")
+        }
+        val caps = ModelCaps(input, output)
+        capsCache[model] = CachedCaps(System.currentTimeMillis(), caps)
+        return caps
+    }
+
+    private fun emptyGeminiReason(data: JSONObject, candidate: JSONObject?): String {
+        val blockReason = data.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
+        if (blockReason.isNotEmpty()) return "Gemini blocked this request ($blockReason). Your text is unchanged."
+        val finish = candidate?.optString("finishReason").orEmpty()
+        return when (finish) {
+            "MAX_TOKENS" -> "Gemini used its whole output limit before writing an answer (MAX_TOKENS). Shorten the text or raise the output limit in Settings → Model limits."
+            "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST" -> "Gemini declined to answer ($finish). Your text is unchanged."
+            "RECITATION" -> "Gemini stopped because the answer matched existing content (RECITATION). Try rephrasing."
+            else -> "Gemini returned no text${if (finish.isNotEmpty()) " ($finish)" else ""}. Your text is unchanged."
+        }
+    }
+
+    private fun JSONObject.intOrNull(name: String): Int? = if (has(name) && !isNull(name)) optInt(name) else null
+
+    private suspend fun callGemini(text: String, apiKey: String, action: String, model: String, context: String, timeoutMs: Long): AiResult {
+        if (!MODEL_ID.matches(model)) throw Exception("Choose a valid Gemini model.")
+        val prompt = buildPrompt(action, text, context)
+        val quotaKey = ModelLimits.key("gemini", model)
+        ModelLimits.checkAvailability(quotaKey)
+        val caps = geminiCaps(model, apiKey, timeoutMs)
+        val contents = JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt))))
+
+        val countResponse = http("$GEMINI_BASE/$model:countTokens?key=$apiKey", JSONObject().put("contents", contents).toString(), timeoutMs)
+        if (!countResponse.ok) {
+            if (countResponse.code == 429) ModelLimits.rememberCooldown(quotaKey, retrySeconds(countResponse))
+            throw Exception(countResponse.errorMessage ?: "Could not count tokens. No text-generation request was sent.")
+        }
+        val totalTokens = countResponse.json?.optLong("totalTokens", -1L) ?: -1L
+        val limits = ModelLimits.reserve(quotaKey, totalTokens, caps)
+
+        val request = JSONObject()
+            .put("contents", contents)
+            .put("generationConfig", JSONObject().put("maxOutputTokens", limits.maxOutputTokens))
+        val response = http("$GEMINI_BASE/$model:generateContent?key=$apiKey", request.toString(), timeoutMs)
+        if (!response.ok) {
+            if (response.code == 429) ModelLimits.rememberCooldown(quotaKey, retrySeconds(response))
+            throw Exception(response.errorMessage ?: response.statusText.ifBlank { "Gemini request failed (HTTP ${response.code})." })
+        }
+
+        val data = response.json ?: throw Exception("Gemini returned an unreadable answer. Your text is unchanged.")
+        val candidate = data.optJSONArray("candidates")?.optJSONObject(0)
+        // Thinking models can return thought parts; only the answer parts are text to paste.
+        val parts = candidate?.optJSONObject("content")?.optJSONArray("parts")
+        val answer = StringBuilder()
+        if (parts != null) {
+            for (i in 0 until parts.length()) {
+                val part = parts.optJSONObject(i) ?: continue
+                if (part.optBoolean("thought", false)) continue
+                (part.opt("text") as? String)?.let { answer.append(it) }
+            }
+        }
+        if (answer.isBlank()) throw Exception(emptyGeminiReason(data, candidate))
+        val usage = data.optJSONObject("usageMetadata") ?: JSONObject()
+        val tokens = Tokens(usage.intOrNull("promptTokenCount"), usage.intOrNull("candidatesTokenCount"), usage.intOrNull("totalTokenCount"))
+        return AiResult(TextOps.stripSurroundingQuotes(answer.toString().trim()), tokens)
+    }
+
+    private suspend fun callLmStudio(text: String, baseUrl: String, model: String, action: String, context: String, timeoutMs: Long): AiResult {
+        val prompt = buildPrompt(action, text, context)
+        val url = "${baseUrl.trim().trimEnd('/')}/v1/chat/completions"
+        val quotaKey = ModelLimits.key("lmstudio", model, baseUrl)
+        // A conservative byte count avoids understating local models' input tokens.
+        val inputTokens = prompt.toByteArray(Charsets.UTF_8).size + 64L
+        val limits = ModelLimits.reserve(quotaKey, inputTokens)
+
+        val request = JSONObject()
+            .put("model", model)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
+            .put("temperature", 0.3)
+            .put("stream", false)
+        if (limits.enabled) request.put("max_tokens", limits.maxOutputTokens)
+
+        val response = http(url, request.toString(), timeoutMs)
+        if (!response.ok) {
+            if (response.code == 429) ModelLimits.rememberCooldown(quotaKey, retrySeconds(response))
+            throw Exception(response.errorMessage ?: "LM Studio error: ${response.statusText.ifBlank { "HTTP ${response.code}" }}")
+        }
+
+        val data = response.json ?: throw Exception("LM Studio returned an unreadable answer.")
+        val choice = data.optJSONArray("choices")?.optJSONObject(0)
+        val content = (choice?.optJSONObject("message")?.opt("content") as? String).orEmpty()
+        // Reasoning models may prefix their answer with a <think> block.
+        val answer = THINK_BLOCK.replace(content, "")
+        if (answer.isBlank()) {
+            throw Exception(
+                if (choice?.optString("finish_reason") == "length") {
+                    "LM Studio stopped at its output limit before writing an answer. Raise the model's output limit or shorten the text."
+                } else {
+                    "LM Studio returned an empty answer. Check that a model is loaded."
+                }
+            )
+        }
+        val usage = data.optJSONObject("usage") ?: JSONObject()
+        val tokens = Tokens(usage.intOrNull("prompt_tokens"), usage.intOrNull("completion_tokens"), usage.intOrNull("total_tokens"))
+        return AiResult(TextOps.stripSurroundingQuotes(answer.trim()), tokens)
+    }
+}
