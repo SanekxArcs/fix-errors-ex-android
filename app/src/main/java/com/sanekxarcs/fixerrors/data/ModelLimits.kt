@@ -53,8 +53,8 @@ object ModelLimits {
         val sameDay = record?.day == day
         return ModelUsage(
             day = day,
-            requestsDay = if (sameDay) record!!.requestsDay else 0,
-            tokensDay = if (sameDay) record!!.tokensDay else 0,
+            requestsDay = if (sameDay) record.requestsDay else 0,
+            tokensDay = if (sameDay) record.tokensDay else 0,
             entries = record?.entries.orEmpty().filter { it.at > now - 60_000 }.toMutableList(),
             cooldownUntil = record?.cooldownUntil ?: 0,
         )
