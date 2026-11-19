@@ -55,7 +55,8 @@ jobs:
           path: dist/fix-errors-ai.apk
 
       - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/v')
+        # Without the signing key the APK is debug-signed and must not be published.
+        if: startsWith(github.ref, 'refs/tags/v') && env.SIGNING_STOREFILE != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
