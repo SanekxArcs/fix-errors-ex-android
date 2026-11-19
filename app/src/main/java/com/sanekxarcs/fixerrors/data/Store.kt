@@ -2,6 +2,7 @@ package com.sanekxarcs.fixerrors.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.sanekxarcs.fixerrors.core.ActionDef
 import com.sanekxarcs.fixerrors.core.Actions
 import com.sanekxarcs.fixerrors.core.HISTORY_LIMIT
 import com.sanekxarcs.fixerrors.core.Learning
@@ -29,6 +30,7 @@ object Store {
     val version = MutableStateFlow(0)
 
     @Volatile private var settingsCache: Settings? = null
+    @Volatile private var actionsCache: List<ActionDef>? = null
     private var historyCache: MutableList<HistoryEntry>? = null
     private var mistakesCache: Mistakes? = null
 
@@ -61,24 +63,50 @@ object Store {
         get() = prefs.getInt("bubbleY", -1)
         set(value) = prefs.edit().putInt("bubbleY", value).apply()
 
-    // ── Prompts ──────────────────────────────────────────────────────────────
+    // ── Actions and prompts ──────────────────────────────────────────────────
 
-    var customPrompts: Map<String, String>
-        get() {
-            val json = jsonPref("customPrompts") ?: return emptyMap()
-            return json.keys().asSequence().associateWith { json.optString(it) }
-        }
+    /** The user's action list, in menu order. Starts as the defaults. */
+    var actions: List<ActionDef>
+        get() = actionsCache ?: loadActions().also { actionsCache = it }
         set(value) {
-            val json = JSONObject()
-            for ((id, prompt) in value) json.put(id, prompt)
-            prefs.edit().putString("customPrompts", json.toString()).apply()
+            actionsCache = value
+            val array = JSONArray()
+            for (action in value) {
+                array.put(JSONObject().put("id", action.id).put("label", action.label).put("prompt", action.prompt))
+            }
+            prefs.edit().putString("actions", array.toString()).apply()
             changed()
         }
 
+    private fun loadActions(): List<ActionDef> {
+        val saved = prefs.getString("actions", null)?.let { runCatching { JSONArray(it) }.getOrNull() }
+        if (saved == null) {
+            // Version 1.0 kept only the edited prompts of a fixed action list.
+            val legacy = jsonPref("customPrompts")
+            return Actions.withLegacyPrompts(legacy?.keys()?.asSequence()?.associateWith { legacy.optString(it) } ?: emptyMap())
+        }
+        val list = ArrayList<ActionDef>()
+        for (i in 0 until saved.length()) {
+            val item = saved.optJSONObject(i) ?: continue
+            val id = item.optString("id")
+            if (id.isNotEmpty() && list.none { it.id == id }) list.add(ActionDef(id, item.optString("label"), item.optString("prompt")))
+        }
+        return list
+    }
+
+    /** A deleted default action still works where something refers to it, like the tap on the button. */
+    fun findAction(id: String?): ActionDef? = actions.firstOrNull { it.id == id } ?: Actions.default(id)
+
+    fun actionLabel(id: String?): String = when (id) {
+        null -> actionLabel(Actions.FIX_GRAMMAR)
+        Actions.VOICE -> "Voice input"
+        else -> findAction(id)?.label?.ifBlank { "Untitled action" } ?: "Deleted action"
+    }
+
     fun promptFor(action: String): String =
-        customPrompts[action]?.takeIf { it.isNotBlank() }
-            ?: Actions.DEFAULT_PROMPTS[action]
-            ?: Actions.DEFAULT_PROMPTS.getValue(Actions.FIX_GRAMMAR)!!
+        findAction(action)?.prompt?.takeIf { it.isNotBlank() }
+            ?: Actions.default(action)?.prompt?.takeIf { it.isNotBlank() }
+            ?: Actions.default(Actions.FIX_GRAMMAR)!!.prompt
 
     // ── Model limits ─────────────────────────────────────────────────────────
 

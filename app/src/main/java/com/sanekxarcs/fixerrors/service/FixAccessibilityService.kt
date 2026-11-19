@@ -1,5 +1,6 @@
 package com.sanekxarcs.fixerrors.service
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
 import android.content.ClipData
@@ -7,8 +8,10 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -21,6 +24,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -34,6 +38,7 @@ import com.sanekxarcs.fixerrors.ai.ModelOverride
 import com.sanekxarcs.fixerrors.ai.Processor
 import com.sanekxarcs.fixerrors.core.Actions
 import com.sanekxarcs.fixerrors.core.TextOps
+import com.sanekxarcs.fixerrors.data.Settings
 import com.sanekxarcs.fixerrors.data.Store
 import com.sanekxarcs.fixerrors.data.Tokens
 import com.sanekxarcs.fixerrors.ui.ActionsActivity
@@ -53,6 +58,9 @@ import kotlin.math.abs
  * Shows the floating button while a text field is focused, reads that field when
  * the button is used, and writes the result back. The text of a field is read
  * only at that moment; nothing is watched or logged while you type.
+ *
+ * With voice input on, a microphone button sits next to it: what you say while
+ * it is held is written down by Gemini and typed at the cursor.
  */
 class FixAccessibilityService : AccessibilityService() {
 
@@ -63,12 +71,8 @@ class FixAccessibilityService : AccessibilityService() {
 
     private class ApplyOutcome(val replaced: Boolean, val error: String? = null)
 
-    private enum class PillKind(val color: Int) {
-        WORKING(0xFF2F2A5C.toInt()),
-        SUCCESS(0xFF1B7A4E.toInt()),
-        ERROR(0xFFB3261E.toInt()),
-        INFO(0xFF3F3D4D.toInt()),
-    }
+    /** The settings the buttons are built from. A change rebuilds them. */
+    private data class ButtonLook(val size: Int, val opacity: Int, val shape: String, val icon: String, val stamp: Long, val voice: Boolean)
 
     companion object {
         @Volatile
@@ -89,10 +93,15 @@ class FixAccessibilityService : AccessibilityService() {
     private lateinit var windowManager: WindowManager
 
     private var bubble: FrameLayout? = null
-    private var bubbleIcon: ImageView? = null
     private var bubbleSpinner: ProgressBar? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
+    private var shownLook: ButtonLook? = null
     private var pill: TextView? = null
+
+    private var mic: FrameLayout? = null
+    private var micParams: WindowManager.LayoutParams? = null
+    private val recorder = VoiceRecorder()
+    private var voiceJob: Job? = null
 
     private var job: Job? = null
     private var menuTarget: FieldTarget? = null
@@ -122,6 +131,7 @@ class FixAccessibilityService : AccessibilityService() {
         if (instance === this) instance = null
         handler.removeCallbacksAndMessages(null)
         scope.cancel()
+        recorder.cancel()
         removePill()
         hideBubble()
         super.onDestroy()
@@ -144,8 +154,14 @@ class FixAccessibilityService : AccessibilityService() {
         if (instance !== this) return
         val node = focusedNode()
         val editable = node != null && node.isEditable && !node.isPassword && node.packageName?.toString() != packageName
-        if (editable && Store.settings.bubbleEnabled) showBubble()
-        else if (job?.isActive != true) hideBubble()
+        val busy = job?.isActive == true || voiceJob?.isActive == true || recorder.isRecording
+        if (editable && Store.settings.bubbleEnabled) {
+            // A changed size, shape, icon or voice switch takes effect straight away.
+            if (bubble != null && shownLook != wantedLook() && !recorder.isRecording) hideBubble()
+            showBubble()
+        } else if (!busy) {
+            hideBubble()
+        }
     }
 
     private fun fieldText(node: AccessibilityNodeInfo): String =
@@ -154,7 +170,7 @@ class FixAccessibilityService : AccessibilityService() {
     /** The selection of the focused field, or the whole field when nothing is selected. */
     private fun capture(allowWholeField: Boolean, quiet: Boolean = false): FieldTarget? {
         fun fail(message: String): FieldTarget? {
-            if (!quiet) showPill(message, PillKind.ERROR, 5000)
+            if (!quiet) showPill(message, Look.Kind.ERROR, errorMs(5000))
             return null
         }
         val node = focusedNode()
@@ -174,34 +190,78 @@ class FixAccessibilityService : AccessibilityService() {
 
     // ── Floating button ──────────────────────────────────────────────────────
 
+    private fun wantedLook(): ButtonLook = Store.settings.let {
+        ButtonLook(
+            it.bubbleSize.coerceIn(Settings.BUBBLE_SIZES), it.bubbleOpacity.coerceIn(Settings.BUBBLE_OPACITIES),
+            it.bubbleShape, it.bubbleIcon, it.bubbleIconStamp, it.voiceEnabled,
+        )
+    }
+
+    /** An empty button of the chosen size, shape and opacity. */
+    private fun buttonFrame(look: ButtonLook, size: Int, color: Int, outlined: Boolean): FrameLayout {
+        val radius = size * Look.cornerFraction(look.shape)
+        return FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = radius
+                setColor(color)
+                if (outlined) setStroke(dp(1), 0x55FFFFFF)
+            }
+            // Clips a picture to the shape too.
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) = outline.setRoundRect(0, 0, view.width, view.height, radius)
+            }
+            clipToOutline = true
+            alpha = look.opacity / 100f
+        }
+    }
+
+    private fun overlayParams(size: Int) = WindowManager.LayoutParams(
+        size, size,
+        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+        PixelFormat.TRANSLUCENT,
+    ).apply { gravity = Gravity.TOP or Gravity.START }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun showBubble() {
         if (bubble != null) return
-        val size = dp(48)
-        val view = FrameLayout(this)
-        view.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(0xFF5B43E6.toInt())
-            setStroke(dp(1), 0x55FFFFFF)
+        val look = wantedLook()
+        val size = dp(look.size)
+        val custom = if (look.icon == "custom") Look.customIcon(this) else null
+        val icon = ImageView(this)
+        val view: FrameLayout
+        when {
+            custom != null -> {
+                view = buttonFrame(look, size, Color.TRANSPARENT, outlined = false)
+                icon.setImageBitmap(custom)
+                icon.scaleType = ImageView.ScaleType.CENTER_CROP
+                view.addView(icon, FrameLayout.LayoutParams(size, size))
+            }
+            look.icon == "check" -> {
+                view = buttonFrame(look, size, Look.CLASSIC_BACKGROUND, outlined = true)
+                icon.setImageResource(R.drawable.ic_bubble)
+                view.addView(icon, FrameLayout.LayoutParams(size * 54 / 100, size * 54 / 100, Gravity.CENTER))
+            }
+            else -> {
+                // The logo of the browser extension.
+                view = buttonFrame(look, size, Look.LOGO_BACKGROUND, outlined = true)
+                icon.setImageResource(R.drawable.logo_mark)
+                view.addView(icon, FrameLayout.LayoutParams(size, size))
+            }
         }
         view.contentDescription = "Fix Errors AI. Tap to fix the text, hold for more actions."
-        val icon = ImageView(this).apply { setImageResource(R.drawable.ic_bubble) }
-        view.addView(icon, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER))
+        // Dims whatever the icon is, so the spinner shows on any picture.
         val spinner = ProgressBar(this).apply {
             isIndeterminate = true
             indeterminateTintList = ColorStateList.valueOf(Color.WHITE)
+            setBackgroundColor(0x99000000.toInt())
+            setPadding(size / 5, size / 5, size / 5, size / 5)
             visibility = View.GONE
         }
-        view.addView(spinner, FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER))
+        view.addView(spinner, FrameLayout.LayoutParams(size, size))
 
         val metrics = resources.displayMetrics
-        val params = WindowManager.LayoutParams(
-            size, size,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT,
-        )
-        params.gravity = Gravity.TOP or Gravity.START
+        val params = overlayParams(size)
         val savedX = Store.bubbleX
         val savedY = Store.bubbleY
         params.x = (if (savedX >= 0) savedX else metrics.widthPixels - size - dp(10)).coerceIn(0, maxOf(0, metrics.widthPixels - size))
@@ -244,6 +304,7 @@ class FixAccessibilityService : AccessibilityService() {
                         params.x = (startX + dx).coerceIn(0, maxOf(0, screen.widthPixels - size))
                         params.y = (startY + dy).coerceIn(0, maxOf(0, screen.heightPixels - size))
                         runCatching { windowManager.updateViewLayout(view, params) }
+                        placeMic()
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -261,43 +322,218 @@ class FixAccessibilityService : AccessibilityService() {
 
         if (runCatching { windowManager.addView(view, params) }.isSuccess) {
             bubble = view
-            bubbleIcon = icon
             bubbleSpinner = spinner
             bubbleParams = params
-            setWorking(job?.isActive == true)
+            shownLook = look
+            setWorking(job?.isActive == true || voiceJob?.isActive == true)
+            if (look.voice) showMic(look, size)
         }
     }
 
     private fun hideBubble() {
+        if (recorder.isRecording) {
+            recorder.cancel()
+            removePill()
+        }
+        mic?.let { view -> runCatching { windowManager.removeView(view) } }
+        mic = null
+        micParams = null
         bubble?.let { view -> runCatching { windowManager.removeView(view) } }
         bubble = null
-        bubbleIcon = null
         bubbleSpinner = null
         bubbleParams = null
+        shownLook = null
     }
 
     private fun setWorking(working: Boolean) {
-        bubbleIcon?.visibility = if (working) View.GONE else View.VISIBLE
         bubbleSpinner?.visibility = if (working) View.VISIBLE else View.GONE
     }
 
-    // ── Status message next to the button ────────────────────────────────────
+    // ── Microphone button ────────────────────────────────────────────────────
 
-    private fun showPill(message: String, kind: PillKind, durationMs: Long, onTap: (() -> Unit)? = null) {
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showMic(look: ButtonLook, size: Int) {
+        val view = buttonFrame(look, size, Look.LOGO_BACKGROUND, outlined = true)
+        view.contentDescription = "Voice input. Hold and speak, or tap to start and tap again to finish."
+        val icon = ImageView(this).apply { setImageResource(R.drawable.ic_mic) }
+        view.addView(icon, FrameLayout.LayoutParams(size / 2, size / 2, Gravity.CENTER))
+
+        var downAt = 0L
+        var ignore = false
+        var finishOnUp = false
+        view.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downAt = event.eventTime
+                    ignore = false
+                    finishOnUp = false
+                    when {
+                        // While the recording is being written down, a tap cancels it.
+                        voiceJob?.isActive == true -> {
+                            ignore = true
+                            voiceJob?.cancel()
+                        }
+                        job?.isActive == true -> ignore = true
+                        recorder.isRecording -> finishOnUp = true
+                        else -> startRecording()
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!ignore && recorder.isRecording) {
+                        // Held: release ends it. A short tap keeps recording until the next tap.
+                        if (finishOnUp || event.eventTime - downAt >= 500) stopAndTranscribe()
+                        else showPill("Listening… tap the microphone again when you are done.", Look.Kind.RECORDING, 0)
+                    }
+                }
+            }
+            true
+        }
+
+        val params = overlayParams(size)
+        if (runCatching { windowManager.addView(view, params) }.isSuccess) {
+            mic = view
+            micParams = params
+            placeMic()
+        }
+    }
+
+    /** Under the main button, or above it when there is no room below. */
+    private fun placeMic() {
+        val view = mic ?: return
+        val params = micParams ?: return
+        val anchor = bubbleParams ?: return
+        val step = anchor.height + dp(8)
+        params.x = anchor.x
+        params.y = if (anchor.y + step + anchor.height <= resources.displayMetrics.heightPixels) anchor.y + step else anchor.y - step
+        runCatching { windowManager.updateViewLayout(view, params) }
+    }
+
+    private fun setMicRecording(recording: Boolean) {
+        (mic?.background as? GradientDrawable)?.setColor(if (recording) Look.Kind.RECORDING.fill else Look.LOGO_BACKGROUND)
+    }
+
+    private fun startRecording() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            showPill("The microphone is not allowed yet. Open Fix Errors AI → Settings → Voice input and turn it on again.", Look.Kind.ERROR, errorMs(7000))
+            return
+        }
+        // Reaching the length limit ends the recording as if the button was released.
+        val started = recorder.start { handler.post { if (recorder.isRecording) stopAndTranscribe() } }
+        if (!started) {
+            showPill("Could not start the microphone. Another app may be using it.", Look.Kind.ERROR, errorMs(6000))
+            return
+        }
+        mic?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        setMicRecording(true)
+        showPill("Listening… release when you are done.", Look.Kind.RECORDING, 0)
+    }
+
+    private fun cancelRecording() {
+        recorder.cancel()
+        setMicRecording(false)
+        showPill("Recording discarded.", Look.Kind.INFO, 2500)
+    }
+
+    private fun stopAndTranscribe() {
+        val wav = recorder.stop()
+        setMicRecording(false)
+        if (wav == null) {
+            showPill("That was too short. Hold the microphone while you speak.", Look.Kind.INFO, 3500)
+            return
+        }
+        val settings = Store.settings
+        val launched = scope.launch(start = CoroutineStart.LAZY) {
+            val mine = coroutineContext[Job]
+            setWorking(true)
+            showPill("Writing down what you said…", Look.Kind.WORKING, 0)
+            val startedAt = System.currentTimeMillis()
+            try {
+                val result = AiClient.transcribe(wav, settings, settings.voiceFixGrammar)
+                ensureActive()
+                if (result.text.isBlank()) showPill("No speech was heard.", Look.Kind.INFO, 3500)
+                else typeSpoken(result.text, result.tokens, System.currentTimeMillis() - startedAt)
+            } catch (error: CancellationException) {
+                if (voiceJob === mine) showPill("Cancelled — nothing was typed.", Look.Kind.INFO, 3000)
+                throw error
+            } catch (error: Exception) {
+                showPill("Error: ${error.message}", Look.Kind.ERROR, errorMs(8000))
+            } finally {
+                if (voiceJob === mine) {
+                    setWorking(job?.isActive == true)
+                    scheduleFocusCheck()
+                }
+            }
+        }
+        voiceJob = launched
+        launched.start()
+    }
+
+    /** Puts dictated text at the cursor of the focused field, replacing a selection. */
+    private suspend fun typeSpoken(spoken: String, tokens: Tokens?, responseTimeMs: Long) {
+        val node = focusedNode()
+        var error: String? = null
+        if (node == null || !node.isEditable || node.isPassword) {
+            error = "no text field is open."
+        } else {
+            val current = fieldText(node)
+            var start = minOf(node.textSelectionStart, node.textSelectionEnd)
+            var end = maxOf(node.textSelectionStart, node.textSelectionEnd)
+            if (start < 0 || end > current.length) {
+                start = current.length
+                end = current.length
+            }
+            val (piece, updated) = TextOps.insertAt(current, start, end, spoken)
+            if (!writeField(node, updated, start, end, piece)) error = "this field did not accept the text."
+        }
+        Processor.record("", spoken, Actions.VOICE, error == null, error, tokens, responseTimeMs)
+        if (error == null) {
+            showPill("Typed what you said.", Look.Kind.SUCCESS, doneMs())
+        } else {
+            copyToClipboard(spoken)
+            showPill("Not typed: $error The text was copied — paste it where you need it.", Look.Kind.ERROR, errorMs(9000))
+        }
+    }
+
+    // ── Status message ───────────────────────────────────────────────────────
+
+    /** How long a "done" message stays, from the settings. */
+    private fun doneMs(): Long = Store.settings.toastSeconds.coerceIn(Settings.TOAST_SECONDS) * 1000L
+
+    /** Errors stay at least as long as they take to read. */
+    private fun errorMs(atLeast: Long): Long = maxOf(atLeast, doneMs())
+
+    /** A "done" message for results that were applied outside this service. */
+    fun showMessage(message: String) = showPill(message, Look.Kind.SUCCESS, doneMs())
+
+    private fun showPill(message: String, kind: Look.Kind, durationMs: Long, onTap: (() -> Unit)? = null) {
         if (instance !== this) return
         removePill()
+        val settings = Store.settings
+        val look = Look.message(kind, settings)
+        val textSize = settings.toastTextSize.coerceIn(Settings.TOAST_TEXT_SIZES)
+        fun scaled(value: Int): Int = dp(value) * textSize / 14
         val metrics = resources.displayMetrics
         val view = TextView(this).apply {
             text = message
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(look.text)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, textSize.toFloat())
             maxLines = 5
             ellipsize = TextUtils.TruncateAt.END
             maxWidth = metrics.widthPixels - dp(32)
-            setPadding(dp(14), dp(9), dp(14), dp(9))
+            setPadding(scaled(14), scaled(9), scaled(14), scaled(9))
             background = GradientDrawable().apply {
-                cornerRadius = dp(14).toFloat()
-                setColor(kind.color)
+                cornerRadius = scaled(14).toFloat()
+                setColor(look.background)
+                if (look.dot != null) setStroke(dp(1), (look.text and 0x00FFFFFF) or 0x33000000)
+            }
+            if (look.dot != null) {
+                val dot = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(look.dot)
+                    setBounds(0, 0, scaled(8), scaled(8))
+                }
+                setCompoundDrawablesRelative(dot, null, null, null)
+                compoundDrawablePadding = scaled(8)
             }
         }
         var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
@@ -313,10 +549,27 @@ class FixAccessibilityService : AccessibilityService() {
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, flags, PixelFormat.TRANSLUCENT,
         )
-        params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        // Under the button, or above it when the button sits low on the screen.
-        val bubbleY = bubbleParams?.y ?: (metrics.heightPixels * 0.36f).toInt()
-        params.y = if (bubbleY > metrics.heightPixels * 0.6f) maxOf(dp(32), bubbleY - dp(120)) else bubbleY + dp(56)
+        when (settings.toastPosition) {
+            "top" -> {
+                params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                params.y = dp(56)
+            }
+            "center" -> params.gravity = Gravity.CENTER
+            "bottom" -> {
+                params.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                params.y = dp(96)
+            }
+            else -> {
+                // Under the buttons, or above them when they sit low on the screen.
+                params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                val anchor = bubbleParams
+                val size = anchor?.height ?: dp(48)
+                val bubbleY = anchor?.y ?: (metrics.heightPixels * 0.36f).toInt()
+                val micY = micParams?.y ?: bubbleY
+                params.y = if (bubbleY > metrics.heightPixels * 0.6f) maxOf(dp(32), minOf(bubbleY, micY) - dp(120))
+                else maxOf(bubbleY, micY) + size + dp(8)
+            }
+        }
         if (runCatching { windowManager.addView(view, params) }.isSuccess) pill = view
         handler.removeCallbacks(hidePill)
         if (durationMs > 0) handler.postDelayed(hidePill, durationMs)
@@ -336,13 +589,21 @@ class FixAccessibilityService : AccessibilityService() {
             job?.cancel()
             return
         }
+        if (voiceJob?.isActive == true) {
+            voiceJob?.cancel()
+            return
+        }
+        if (recorder.isRecording) {
+            cancelRecording()
+            return
+        }
         val target = capture(Store.settings.autoSelectAll) ?: return
         launchAction(target, Actions.FIX_GRAMMAR, "", null)
     }
 
     /** Hold: open the full action menu for the field. */
     private fun onBubbleLongPress() {
-        if (job?.isActive == true) return
+        if (job?.isActive == true || voiceJob?.isActive == true || recorder.isRecording) return
         val target = capture(allowWholeField = true, quiet = true)
         menuTarget = target
         openSheet(if (target != null) ActionsActivity.MODE_MENU else ActionsActivity.MODE_REVIEW, target != null)
@@ -354,7 +615,7 @@ class FixAccessibilityService : AccessibilityService() {
             .putExtra(ActionsActivity.EXTRA_MODE, mode)
             .putExtra(ActionsActivity.EXTRA_SINK, if (hasTarget) ActionsActivity.SINK_FIELD else ActionsActivity.SINK_CLIPBOARD)
         runCatching { startActivity(intent) }
-            .onFailure { showPill("Could not open the action menu.", PillKind.ERROR, 4000) }
+            .onFailure { showPill("Could not open the action menu.", Look.Kind.ERROR, errorMs(4000)) }
     }
 
     // ── Called by the action panel ───────────────────────────────────────────
@@ -366,7 +627,7 @@ class FixAccessibilityService : AccessibilityService() {
     fun runOnTarget(action: String, context: String) {
         val target = menuTarget
         if (target == null) {
-            showPill("The text field is no longer available.", PillKind.ERROR, 4000)
+            showPill("The text field is no longer available.", Look.Kind.ERROR, errorMs(4000))
             return
         }
         handler.postDelayed({ launchAction(target, action, context, null) }, 250)
@@ -377,7 +638,7 @@ class FixAccessibilityService : AccessibilityService() {
     fun retryWith(override: ModelOverride) {
         val retry = pendingRetry
         if (retry == null) {
-            showPill("This retry expired. Run the action again.", PillKind.ERROR, 4000)
+            showPill("This retry expired. Run the action again.", Look.Kind.ERROR, errorMs(4000))
             return
         }
         handler.postDelayed({ launchAction(retry.target, retry.action, retry.context, override) }, 250)
@@ -403,30 +664,30 @@ class FixAccessibilityService : AccessibilityService() {
             setWorking(true)
             try {
                 if (action != Actions.TRANSLIT) {
-                    showPill("Waiting for ${AiClient.firstProviderName(Store.settings, override)}…", PillKind.WORKING, 0)
+                    showPill("Waiting for ${AiClient.firstProviderName(Store.settings, override)}…", Look.Kind.WORKING, 0)
                 }
                 val generated = Processor.generate(target.original, action, context, override) { fallback ->
-                    handler.post { if (job === mine) showPill("Trying ${fallback.displayName} fallback…", PillKind.WORKING, 0) }
+                    handler.post { if (job === mine) showPill("Trying ${fallback.displayName} fallback…", Look.Kind.WORKING, 0) }
                 }
                 // A cancel that arrived with the answer still means "leave my text alone".
                 ensureActive()
                 finish(target, generated.text, action, generated.tokens, generated.responseTimeMs, target.original)
             } catch (error: CancellationException) {
                 // Quiet when a newer request replaced this one.
-                if (job === mine) showPill("Cancelled — your text was left unchanged.", PillKind.INFO, 3000)
+                if (job === mine) showPill("Cancelled — your text was left unchanged.", Look.Kind.INFO, 3000)
                 throw error
             } catch (error: Exception) {
                 if (AiClient.isRetryable(error)) {
                     pendingRetry = PendingRetry(target, action, context)
-                    showPill("${error.message}\nTap here to retry with another model.", PillKind.ERROR, 15000) {
+                    showPill("${error.message}\nTap here to retry with another model.", Look.Kind.ERROR, 15000) {
                         openSheet(ActionsActivity.MODE_RETRY, true)
                     }
                 } else {
-                    showPill("Error: ${error.message}", PillKind.ERROR, 8000)
+                    showPill("Error: ${error.message}", Look.Kind.ERROR, errorMs(8000))
                 }
             } finally {
                 if (job === mine) {
-                    setWorking(false)
+                    setWorking(voiceJob?.isActive == true)
                     scheduleFocusCheck()
                 }
             }
@@ -439,12 +700,10 @@ class FixAccessibilityService : AccessibilityService() {
         val outcome = applyText(target, fixed)
         Processor.record(historyOriginal, fixed, action, outcome.replaced, outcome.error, tokens, responseTimeMs)
         if (outcome.replaced) {
-            val message = Processor.doneMessage(action, target.original, fixed)
-            // A message that lists corrections needs longer on screen than a bare "Done!".
-            showPill(message, PillKind.SUCCESS, if (message.length > 24) 7000 else 3500)
+            showPill(Processor.doneMessage(action, target.original, fixed), Look.Kind.SUCCESS, doneMs())
         } else {
             copyToClipboard(fixed)
-            showPill("Not applied: ${outcome.error} The result was copied — paste it where you need it.", PillKind.ERROR, 9000)
+            showPill("Not applied: ${outcome.error} The result was copied — paste it where you need it.", Look.Kind.ERROR, errorMs(9000))
         }
     }
 
@@ -465,6 +724,12 @@ class FixAccessibilityService : AccessibilityService() {
             end = first + target.original.length
         }
         val updated = current.substring(0, start) + fixed + current.substring(end)
+        if (!writeField(node, updated, start, end, fixed)) return ApplyOutcome(false, "this field did not accept the text.")
+        return ApplyOutcome(true)
+    }
+
+    /** Replaces `start..end` of the field with `piece`. `updated` is the whole text afterwards. */
+    private fun writeField(node: AccessibilityNodeInfo, updated: String, start: Int, end: Int, piece: String): Boolean {
         val arguments = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, updated)
         }
@@ -477,18 +742,18 @@ class FixAccessibilityService : AccessibilityService() {
             }
             val selected = runCatching { node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection) }.getOrDefault(false)
             if (selected) {
-                copyToClipboard(fixed)
+                copyToClipboard(piece)
                 replaced = runCatching { node.performAction(AccessibilityNodeInfo.ACTION_PASTE) }.getOrDefault(false)
             }
         }
-        if (!replaced) return ApplyOutcome(false, "this field did not accept the text.")
-        // Leave the cursor at the end of what was replaced.
+        if (!replaced) return false
+        // Leave the cursor at the end of what was written.
         val cursor = Bundle().apply {
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start + fixed.length)
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, start + fixed.length)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start + piece.length)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, start + piece.length)
         }
         runCatching { node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, cursor) }
-        return ApplyOutcome(true)
+        return true
     }
 
     private fun copyToClipboard(text: String) {

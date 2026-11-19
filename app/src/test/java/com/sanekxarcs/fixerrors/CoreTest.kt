@@ -1,5 +1,6 @@
 package com.sanekxarcs.fixerrors
 
+import com.sanekxarcs.fixerrors.core.Actions
 import com.sanekxarcs.fixerrors.core.Learning
 import com.sanekxarcs.fixerrors.core.Mistakes
 import com.sanekxarcs.fixerrors.core.TextOps
@@ -59,5 +60,22 @@ class CoreTest {
         assertEquals("spelling", top[0].kind)
         assertEquals(2, top[0].count)
         assertEquals("2026-01-02T00:00:00Z", top[0].last)
+    }
+
+    @Test
+    fun promptsEditedInTheFirstVersionAreKept() {
+        val actions = Actions.withLegacyPrompts(mapOf("makeShorter" to "Shorter!", "translit" to "ignored", "gone" to "x"))
+        assertEquals(Actions.DEFAULTS.map { it.id }, actions.map { it.id })
+        assertEquals("Shorter!", actions.first { it.id == "makeShorter" }.prompt)
+        assertEquals("", actions.first { it.id == Actions.TRANSLIT }.prompt)
+        assertEquals(Actions.default(Actions.FIX_GRAMMAR), actions.first())
+    }
+
+    @Test
+    fun dictationIsSpacedFromTheWordsAroundIt() {
+        assertEquals("Hello there" to "Hello there", TextOps.insertAt("", 0, 0, " Hello there "))
+        assertEquals(" see you" to "Hi, see you", TextOps.insertAt("Hi,", 3, 3, "see you"))
+        assertEquals("new " to "a new car", TextOps.insertAt("a old car", 2, 6, "new"))
+        assertEquals("fine" to "I am fine.", TextOps.insertAt("I am .", 5, 5, "fine"))
     }
 }

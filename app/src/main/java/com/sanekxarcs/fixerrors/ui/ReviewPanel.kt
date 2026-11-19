@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import com.sanekxarcs.fixerrors.ai.Processor
 import com.sanekxarcs.fixerrors.core.Actions
 import com.sanekxarcs.fixerrors.core.TextOps
+import com.sanekxarcs.fixerrors.data.Store
 import com.sanekxarcs.fixerrors.data.Tokens
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -72,9 +73,10 @@ fun ReviewPanel(
     var job by remember { mutableStateOf<Job?>(null) }
 
     val options = remember(action) {
-        val known = Actions.REVIEW_ACTIONS.map { Option(it.first, it.second) }
-        // Reply Assist is not in the list, but a result made with it can be reviewed here.
-        if (known.any { it.value == action }) known else known + Option(action, Actions.label(action))
+        val known = Store.actions.filter { it.id != Actions.REPLY_ASSIST }.map { Option(it.id, Store.actionLabel(it.id)) }
+        // Reply Assist needs its context step, and a deleted action is not in the list,
+        // but a result made with either can still be reviewed here.
+        if (known.any { it.value == action }) known else known + Option(action, Store.actionLabel(action))
     }
 
     fun generate() {

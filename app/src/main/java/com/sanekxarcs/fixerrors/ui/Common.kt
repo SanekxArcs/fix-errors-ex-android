@@ -9,7 +9,6 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -24,7 +23,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -40,54 +38,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-
-// ── Theme ────────────────────────────────────────────────────────────────────
-
-private val LightColors = lightColorScheme(
-    primary = Color(0xFF5B43E6),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFE7E2FF),
-    onPrimaryContainer = Color(0xFF1B0F66),
-    secondary = Color(0xFF16845B),
-    onSecondary = Color.White,
-    background = Color(0xFFFAF9FF),
-    surface = Color(0xFFFAF9FF),
-    surfaceVariant = Color(0xFFECEAF6),
-    error = Color(0xFFB3261E),
-)
-
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFFB9ADFF),
-    onPrimary = Color(0xFF22127A),
-    primaryContainer = Color(0xFF3F2BB8),
-    onPrimaryContainer = Color(0xFFE7E2FF),
-    secondary = Color(0xFF5FD9A9),
-    onSecondary = Color(0xFF003824),
-    background = Color(0xFF13121A),
-    surface = Color(0xFF13121A),
-    surfaceVariant = Color(0xFF2A2836),
-    error = Color(0xFFF2B8B5),
-)
-
-@Composable
-fun FixTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors, content = content)
-}
-
-/** Colours for removed and added text. */
-@Composable
-fun deletedStyle(): SpanStyle = SpanStyle(
-    background = if (isSystemInDarkTheme()) Color(0xFF5C1F1B) else Color(0xFFFDE2E0),
-    textDecoration = TextDecoration.LineThrough,
-)
-
-@Composable
-fun insertedStyle(): SpanStyle = SpanStyle(
-    background = if (isSystemInDarkTheme()) Color(0xFF14432B) else Color(0xFFD3F3E0),
-)
-
-@Composable
-fun successColor(): Color = if (isSystemInDarkTheme()) Color(0xFF5FD9A9) else Color(0xFF16845B)
 
 /** One side of a diff: the original with removals marked, or the result with additions marked. */
 fun diffSide(ops: List<DiffOp>, side: DiffType, mark: SpanStyle): AnnotatedString = buildAnnotatedString {
@@ -178,6 +128,22 @@ fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit, desc
             }
         }
         Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+/** A slider with its name and current value on one line above it. */
+@Composable
+fun SliderRow(label: String, value: Int, range: IntRange, valueText: String, onChange: (Int) -> Unit, step: Int = 1) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            Muted(valueText)
+        }
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { onChange((Math.round(it / step) * step).coerceIn(range.first, range.last)) },
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+        )
     }
 }
 

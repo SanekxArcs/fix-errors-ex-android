@@ -74,7 +74,7 @@ class ActionsActivity : ComponentActivity() {
         Store.init(applicationContext)
         val request = readRequest()
         setContent {
-            FixTheme {
+            FixTheme(systemBars = false) {
                 Flow(request)
             }
         }
@@ -141,7 +141,9 @@ class ActionsActivity : ComponentActivity() {
                     }
                     if (request.sink == SINK_PROCESS) {
                         Processor.record(request.text, generated.text, action, true, null, generated.tokens, generated.responseTimeMs)
-                        toast(Processor.doneMessage(action, request.text, generated.text), long = true)
+                        val message = Processor.doneMessage(action, request.text, generated.text)
+                        // The styled message of the floating button when it is on, a plain toast otherwise.
+                        service?.showMessage(message) ?: toast(message, long = true)
                         finishWithText(generated.text)
                     } else {
                         // Nothing to write into, so show the result for copying.
@@ -312,12 +314,12 @@ private fun MenuScreen(text: String, onReview: () -> Unit, onReply: () -> Unit, 
     TextPreview(text)
     Column {
         MenuItem("Review before applying…", onReview)
-        for (group in Actions.MENU_GROUPS) {
-            HorizontalDivider()
-            for ((action, label) in group) MenuItem(label) { onAction(action) }
-        }
         HorizontalDivider()
-        MenuItem("Reply Assist…", onReply)
+        // The user's own list, in their order: Settings → Prompts.
+        for (action in Store.actions) {
+            val label = Store.actionLabel(action.id)
+            if (action.id == Actions.REPLY_ASSIST) MenuItem("$label…", onReply) else MenuItem(label) { onAction(action.id) }
+        }
     }
 }
 

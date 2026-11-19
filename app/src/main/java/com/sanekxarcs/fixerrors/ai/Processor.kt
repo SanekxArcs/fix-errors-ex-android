@@ -27,7 +27,7 @@ object Processor {
         override: ModelOverride? = null,
         onFallback: ((AiTarget) -> Unit)? = null,
     ): Generated {
-        if (!Actions.isValid(action)) throw Exception("Choose a valid writing action.")
+        if (Store.findAction(action) == null) throw Exception("This action no longer exists. Pick another one.")
         if (text.isBlank()) throw Exception("Enter some text to refine first.")
         if (action == Actions.TRANSLIT) {
             val swapped = TextOps.translitKeyboard(text)

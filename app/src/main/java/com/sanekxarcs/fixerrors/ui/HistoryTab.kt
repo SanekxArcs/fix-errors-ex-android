@@ -14,7 +14,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.sanekxarcs.fixerrors.core.Actions
 import com.sanekxarcs.fixerrors.core.DiffType
 import com.sanekxarcs.fixerrors.core.HISTORY_LIMIT
 import com.sanekxarcs.fixerrors.core.Learning
@@ -143,7 +142,7 @@ private fun HistoryCard(entry: HistoryEntry) {
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(Actions.label(entry.action), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                Text(Store.actionLabel(entry.action), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
                 Muted(formatRelativeTime(entry.timestamp))
             }
             val meta = buildList {
@@ -156,8 +155,11 @@ private fun HistoryCard(entry: HistoryEntry) {
                     if (!entry.applied) Tag(if (entry.applyError != null) "Not applied" else "Copied")
                 }
             }
-            Text(texts.original, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = lines, overflow = TextOverflow.Ellipsis)
-            HorizontalDivider()
+            // Dictation has no "before" text.
+            if (entry.original.isNotEmpty()) {
+                Text(texts.original, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = lines, overflow = TextOverflow.Ellipsis)
+                HorizontalDivider()
+            }
             Text(texts.fixed, style = MaterialTheme.typography.bodyMedium, maxLines = lines, overflow = TextOverflow.Ellipsis)
             Row {
                 Spacer(Modifier.weight(1f))

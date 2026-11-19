@@ -40,6 +40,21 @@ object TextOps {
         return leading + fixed.trim() + trailing
     }
 
+    /**
+     * Puts dictated text into a field in place of `start..end` (the cursor when both
+     * are equal), with a space where it would otherwise touch a neighbouring word.
+     * Returns the piece that was inserted and the new field text.
+     */
+    fun insertAt(current: String, start: Int, end: Int, spoken: String): Pair<String, String> {
+        val before = current.substring(0, start)
+        val after = current.substring(end)
+        val text = spoken.trim()
+        val lead = if (before.isNotEmpty() && !before.last().isWhitespace() && text.firstOrNull()?.isLetterOrDigit() == true) " " else ""
+        val tail = if (after.firstOrNull()?.isLetterOrDigit() == true) " " else ""
+        val piece = lead + text + tail
+        return piece to (before + piece + after)
+    }
+
     fun stripSurroundingQuotes(text: String): String {
         if (text.length > 1 &&
             ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith('\'') && text.endsWith('\'')))

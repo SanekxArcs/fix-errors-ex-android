@@ -27,6 +27,26 @@ data class Settings(
     // the whole field unless part of it is selected.
     val autoSelectAll: Boolean = true,
     val bubbleEnabled: Boolean = true,
+    // Look of the app: a theme id from ui/Theme.kt and "system", "light" or "dark".
+    val theme: String = "brand",
+    val themeMode: String = "system",
+    // Look of the floating button.
+    val bubbleSize: Int = 48,
+    val bubbleOpacity: Int = 100,
+    val bubbleShape: String = "circle",
+    val bubbleIcon: String = "logo",
+    /** Changes when a new custom image is picked, so the button is redrawn. */
+    val bubbleIconStamp: Long = 0,
+    // Look of the message shown after an action.
+    val toastPosition: String = "button",
+    val toastStyle: String = "color",
+    val toastBackground: String = "",
+    val toastTextColor: String = "",
+    val toastTextSize: Int = 14,
+    val toastSeconds: Int = 5,
+    // Dictation with the microphone button.
+    val voiceEnabled: Boolean = false,
+    val voiceFixGrammar: Boolean = true,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("aiProvider", aiProvider)
@@ -41,8 +61,28 @@ data class Settings(
         .put("requestTimeoutSeconds", requestTimeoutSeconds)
         .put("autoSelectAll", autoSelectAll)
         .put("bubbleEnabled", bubbleEnabled)
+        .put("theme", theme)
+        .put("themeMode", themeMode)
+        .put("bubbleSize", bubbleSize)
+        .put("bubbleOpacity", bubbleOpacity)
+        .put("bubbleShape", bubbleShape)
+        .put("bubbleIcon", bubbleIcon)
+        .put("bubbleIconStamp", bubbleIconStamp)
+        .put("toastPosition", toastPosition)
+        .put("toastStyle", toastStyle)
+        .put("toastBackground", toastBackground)
+        .put("toastTextColor", toastTextColor)
+        .put("toastTextSize", toastTextSize)
+        .put("toastSeconds", toastSeconds)
+        .put("voiceEnabled", voiceEnabled)
+        .put("voiceFixGrammar", voiceFixGrammar)
 
     companion object {
+        val BUBBLE_SIZES = 32..96
+        val BUBBLE_OPACITIES = 20..100
+        val TOAST_TEXT_SIZES = 11..24
+        val TOAST_SECONDS = 1..15
+
         fun fromJson(json: JSONObject): Settings {
             val defaults = Settings()
             return Settings(
@@ -58,6 +98,21 @@ data class Settings(
                 requestTimeoutSeconds = json.optInt("requestTimeoutSeconds", defaults.requestTimeoutSeconds),
                 autoSelectAll = json.optBoolean("autoSelectAll", defaults.autoSelectAll),
                 bubbleEnabled = json.optBoolean("bubbleEnabled", defaults.bubbleEnabled),
+                theme = json.optString("theme", defaults.theme),
+                themeMode = json.optString("themeMode", defaults.themeMode),
+                bubbleSize = json.optInt("bubbleSize", defaults.bubbleSize).coerceIn(BUBBLE_SIZES),
+                bubbleOpacity = json.optInt("bubbleOpacity", defaults.bubbleOpacity).coerceIn(BUBBLE_OPACITIES),
+                bubbleShape = json.optString("bubbleShape", defaults.bubbleShape),
+                bubbleIcon = json.optString("bubbleIcon", defaults.bubbleIcon),
+                bubbleIconStamp = json.optLong("bubbleIconStamp", 0),
+                toastPosition = json.optString("toastPosition", defaults.toastPosition),
+                toastStyle = json.optString("toastStyle", defaults.toastStyle),
+                toastBackground = json.optString("toastBackground", ""),
+                toastTextColor = json.optString("toastTextColor", ""),
+                toastTextSize = json.optInt("toastTextSize", defaults.toastTextSize).coerceIn(TOAST_TEXT_SIZES),
+                toastSeconds = json.optInt("toastSeconds", defaults.toastSeconds).coerceIn(TOAST_SECONDS),
+                voiceEnabled = json.optBoolean("voiceEnabled", defaults.voiceEnabled),
+                voiceFixGrammar = json.optBoolean("voiceFixGrammar", defaults.voiceFixGrammar),
             )
         }
     }

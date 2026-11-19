@@ -108,6 +108,7 @@ fun SettingsTab() {
                 "When nothing is selected, a tap fixes all the text in the field. Selected text always wins.",
             )
             Muted("Tap: fix spelling and grammar. Hold: all actions, review and Reply Assist. Drag: move the button. Tap while it is working: cancel.")
+            Muted("Its size, shape and picture are under “Button look” below.")
         }
 
         // ── Provider ─────────────────────────────────────────────────────────
@@ -143,6 +144,11 @@ fun SettingsTab() {
                 )
             }
         }
+
+        AppearanceSection(settings, ::update)
+        ButtonLookSection(settings, ::update)
+        MessageSection(settings, ::update)
+        VoiceSection(settings, ::update)
 
         // ── Advanced ─────────────────────────────────────────────────────────
         SectionHeader("Advanced", "Optional. The defaults work for most people.")

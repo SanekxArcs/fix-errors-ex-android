@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -16,9 +17,12 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import com.sanekxarcs.fixerrors.R
 import com.sanekxarcs.fixerrors.ai.Processor
 import com.sanekxarcs.fixerrors.data.Store
 import com.sanekxarcs.fixerrors.service.FixAccessibilityService
@@ -96,7 +100,10 @@ private fun ComposeTab() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Fix Errors AI", style = MaterialTheme.typography.headlineSmall)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Image(painterResource(R.drawable.logo_full), contentDescription = null, modifier = Modifier.size(40.dp))
+            Text("Fix Errors AI", style = MaterialTheme.typography.headlineSmall)
+        }
         Muted(
             if (FixAccessibilityService.instance != null) {
                 "Type or paste text here, or use the floating button in any other app."
