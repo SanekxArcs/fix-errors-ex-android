@@ -26,18 +26,53 @@
 
 The Android version of [Fix Errors AI](https://github.com/SanekxArcs/fix-errors-ex). It is a personal build: it is installed from the APK in this repository's Releases, not from Google Play.
 
+## Screenshots
+
+<table>
+<tr>
+<td align="center"><img src="docs/screenshots/action-menu.png" width="210" alt="The action menu over another app" /></td>
+<td align="center"><img src="docs/screenshots/compose.png" width="210" alt="The Compose tab" /></td>
+<td align="center"><img src="docs/screenshots/history.png" width="210" alt="The History tab" /></td>
+<td align="center"><img src="docs/screenshots/mistakes.png" width="210" alt="The Mistakes tab" /></td>
+</tr>
+<tr><td align="center"><sub><b>Action menu</b><br/>Hold the button, or pick AI Text Tools in the selection menu</sub></td><td align="center"><sub><b>Compose</b><br/>Type or paste, pick an action, copy the result</sub></td><td align="center"><sub><b>History</b><br/>Every edit with the changes highlighted</sub></td><td align="center"><sub><b>Mistakes</b><br/>What gets corrected most often</sub></td></tr>
+<tr>
+<td align="center"><img src="docs/screenshots/prompts.png" width="210" alt="The Prompts tab" /></td>
+<td align="center"><img src="docs/screenshots/settings-button.png" width="210" alt="Button look settings" /></td>
+<td align="center"><img src="docs/screenshots/settings-message.png" width="210" alt="Result message settings" /></td>
+<td align="center"><img src="docs/screenshots/theme-light.png" width="210" alt="The light theme" /></td>
+</tr>
+<tr><td align="center"><sub><b>Prompts</b><br/>Your own list of actions</sub></td><td align="center"><sub><b>Button look</b><br/>Size, opacity, shape and picture</sub></td><td align="center"><sub><b>Result message</b><br/>Place, colours, text size and time</sub></td><td align="center"><sub><b>Themes</b><br/>Light and dark, four colour sets</sub></td></tr>
+</table>
+
+<details>
+<summary><b>More themes</b></summary>
+
+<br/>
+
+<table>
+<tr>
+<td align="center"><img src="docs/screenshots/theme-mono.png" width="210" alt="Black and white theme, dark" /></td>
+<td align="center"><img src="docs/screenshots/theme-violet.png" width="210" alt="Violet theme, dark" /></td>
+</tr>
+<tr><td align="center"><sub>Black &amp; white</sub></td><td align="center"><sub>Violet</sub></td></tr>
+</table>
+
+</details>
+
 ## How you use it
 
 | Where | How |
 |---|---|
 | **Floating button** | **Tap** fixes spelling and grammar in the field, or only in the selected text. **Hold** opens every action, the review panel and Reply Assist. **Drag** moves the button. **Tap while it is working** cancels. |
+| **Microphone button** (beta, off by default) | **Hold** it and speak, then let go, or **tap** once to start and again to finish. Gemini writes down what you said, fixes the grammar, and it is typed at the cursor. |
 | **Text selection menu** | Select text in any app and pick **Fix grammar (AI)** or **AI Text Tools** next to Copy and Paste. |
 | **Share** | Share text from any app to Fix Errors AI to open it in the review panel. |
 | **Compose tab** | Type or paste text inside the app, pick an action, copy the result. |
 
 ## What it can do
 
-Everything the browser extension does, with the same actions and the same prompts.
+Everything the browser extension does. The list starts with the same actions and the same prompts, and it is yours to change.
 
 | Action | Result |
 |---|---|
@@ -46,16 +81,18 @@ Everything the browser extension does, with the same actions and the same prompt
 | Change tone | Formal, Casual, Empathetic, or with emojis |
 | Official email | Rewritten as a business email |
 | Shorter / longer | Condensed or expanded |
-| Translate | Polish, Ukrainian, English (US) |
+| Translate | Polish, Ukrainian, English (US), and any language you add |
 | Format | Markdown or a Slack message |
 | Fix keyboard layout | Ukrainian and English layout mix-ups, done locally with no AI call |
 | Reply Assist | Refines your reply to match the tone of the conversation |
-| Custom prompt | Uses the text as a one-off prompt |
+| Use as an AI prompt | Uses the text as a one-off prompt |
+| Your own actions | Any number of prompts with your own names |
 
 Around the actions:
 
 - **Review before applying.** See the result, edit it, run another action on it, then apply.
-- **Editable prompts.** Change the instruction behind each action.
+- **Your own action list.** Rename, rewrite, reorder or delete any action, add prompts and translations of your own, and restore the defaults when you want them back.
+- **Your own look.** Themes for light and dark (the extension's colours, black and white, violet, Material You); the floating button's size, opacity, shape and picture; where the result message shows, its colours, text size and time on screen.
 - **Fallback provider.** If Gemini fails, the request goes to LM Studio, or the other way round.
 - **Retry with another model** when a model is overloaded or too slow.
 - **Per-model budgets.** Requests and tokens per minute and per day, so a free key is not burned by accident.
@@ -111,6 +148,7 @@ The floating button does not appear in password fields, and some banking apps bl
 
 - The text of a field is read only when you use the button. Nothing is watched or logged while you type.
 - Text is sent only to the provider you configured: Google Gemini, or your own LM Studio server.
+- With voice input on, the microphone records only between pressing and releasing the microphone button. The recording is kept in memory, sent to Gemini with your key, and not saved.
 - Settings, prompts, history and the mistakes dictionary stay on the phone.
 
 ## Build
@@ -122,6 +160,14 @@ Open the folder in Android Studio and press Run, or from a terminal:
 ./gradlew testDebugUnitTest   # tests for the diff, layout fixer and mistakes dictionary
 ```
 
+The screenshots above are drawn from the real screens with sample data, without a phone:
+
+```sh
+./gradlew testDebugUnitTest -Pscreenshots   # writes docs/screenshots/
+```
+
+On Windows, when the user folder has a space in its name, give Robolectric another folder to keep its files in: `-Pscreenshots=C:/robolectric`.
+
 Built with Android Gradle Plugin 9.5, Gradle 9.9 and Kotlin 2.4. Gradle runs on JDK 25, the one bundled with Android Studio, and downloads it by itself when it is missing.
 
 ### Releases
@@ -129,8 +175,8 @@ Built with Android Gradle Plugin 9.5, Gradle 9.9 and Kotlin 2.4. Gradle runs on 
 Pushing a tag builds the APK on GitHub Actions and attaches it to a new Release:
 
 ```sh
-git tag v1.0.1
-git push origin v1.0.1
+git tag v1.1.0
+git push origin v1.1.0
 ```
 
 Bump `versionCode` and `versionName` in `app/build.gradle.kts` first, or Android will not install the new APK over the old one.
@@ -148,8 +194,8 @@ app/src/main/java/com/sanekxarcs/fixerrors/
   core/      Actions and prompts, layout fixer, text diff, mistakes dictionary
   data/      Settings, history and budgets stored on the phone
   ai/        Gemini and LM Studio requests, fallback, timeouts
-  service/   The accessibility service: floating button, reading and replacing text
+  service/   The accessibility service: floating button, microphone, reading and replacing text
   ui/        The app screens and the panel that opens over other apps
 ```
 
-The actions, the prompts and the model list mirror `extension for browsers/public/constants.js` in the main repository. Update both when you change one.
+The default actions, their prompts and the model list mirror `extension for browsers/public/constants.js` in the main repository. Update both when you change one.
