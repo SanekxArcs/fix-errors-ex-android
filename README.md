@@ -175,11 +175,11 @@ Built with Android Gradle Plugin 9.5, Gradle 9.9 and Kotlin 2.4. Gradle runs on 
 Pushing a tag builds the APK on GitHub Actions and attaches it to a new Release:
 
 ```sh
-git tag v1.1.0
-git push origin v1.1.0
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
-Bump `versionCode` and `versionName` in `app/build.gradle.kts` first, or Android will not install the new APK over the old one.
+The tag sets the version: `v1.3.0` gives versionName 1.3.0 and versionCode 10300, so each release installs over the previous one. The app's **Settings → Updates** offers the new release to everyone who has the app; this only works while this repository is public. The full checklist is in [AGENTS.md](AGENTS.md).
 
 ### Signing key
 
