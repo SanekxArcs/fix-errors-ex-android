@@ -40,7 +40,8 @@ object Updater {
         try {
             when (val code = connection.responseCode) {
                 200 -> Unit
-                404 -> return@withContext null // no release published yet
+                // Also what GitHub answers for a private repository.
+                404 -> throw IOException("No published version was found on GitHub. The release page may be private.")
                 403, 429 -> throw IOException("GitHub is limiting requests right now. Try again in a few minutes.")
                 else -> throw IOException("GitHub answered with error $code.")
             }
