@@ -202,7 +202,7 @@ fun ReviewPanel(
                 OutlinedButton(onClick = { generate() }) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (meta == null) "Generate" else "Regenerate")
+                    Text(if (badge.second == Tone.BAD) "Try again" else if (meta == null) "Generate" else "Regenerate")
                 }
             }
             Button(

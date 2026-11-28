@@ -224,15 +224,12 @@ class ActionsActivity : ComponentActivity() {
                 is Screen.Failed -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SheetTitle("Could not finish", "Your text was left unchanged.")
                     Text(current.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = close) { Text("Close") }
-                        if (current.retryable) {
-                            Button(onClick = { screen = Screen.Retry }) { Text("Retry with another model") }
-                        } else {
-                            Button(onClick = { runDirect(lastAction, lastContext) }) { Text("Try again") }
-                        }
+                    Button(onClick = { runDirect(lastAction, lastContext) }, modifier = Modifier.fillMaxWidth()) { Text("Try again") }
+                    // Busy or slow: another model often works straight away.
+                    if (current.retryable) {
+                        OutlinedButton(onClick = { screen = Screen.Retry }, modifier = Modifier.fillMaxWidth()) { Text("Try another model") }
                     }
+                    TextButton(onClick = close, modifier = Modifier.align(Alignment.End)) { Text("Close") }
                 }
 
                 is Screen.Retry -> RetryScreen(

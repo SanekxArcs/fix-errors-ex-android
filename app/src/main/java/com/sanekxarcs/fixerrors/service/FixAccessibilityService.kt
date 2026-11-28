@@ -30,6 +30,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import com.sanekxarcs.fixerrors.R
@@ -71,6 +72,9 @@ class FixAccessibilityService : AccessibilityService() {
 
     private class ApplyOutcome(val replaced: Boolean, val error: String? = null)
 
+    /** A button inside the status message, such as "Try again". */
+    private class PillAction(val label: String, val onTap: () -> Unit)
+
     /** The settings the buttons are built from. A change rebuilds them. */
     private data class ButtonLook(val size: Int, val opacity: Int, val shape: String, val icon: String, val stamp: Long, val voice: Boolean)
 
@@ -96,12 +100,15 @@ class FixAccessibilityService : AccessibilityService() {
     private var bubbleSpinner: ProgressBar? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var shownLook: ButtonLook? = null
-    private var pill: TextView? = null
+    private var pill: View? = null
 
     private var mic: FrameLayout? = null
     private var micParams: WindowManager.LayoutParams? = null
     private val recorder = VoiceRecorder()
     private var voiceJob: Job? = null
+
+    /** The last recording that could not be written down, kept so "Try again" does not need a new one. */
+    private var failedVoice: ByteArray? = null
 
     private var job: Job? = null
     private var menuTarget: FieldTarget? = null
@@ -441,6 +448,13 @@ class FixAccessibilityService : AccessibilityService() {
             showPill("That was too short. Hold the microphone while you speak.", Look.Kind.INFO, 3500)
             return
         }
+        transcribe(wav)
+    }
+
+    /** Sends a recording to Gemini and types the text. On failure the recording is kept for "Try again". */
+    private fun transcribe(wav: ByteArray) {
+        voiceJob?.cancel()
+        failedVoice = null
         val settings = Store.settings
         val launched = scope.launch(start = CoroutineStart.LAZY) {
             val mine = coroutineContext[Job]
@@ -456,7 +470,16 @@ class FixAccessibilityService : AccessibilityService() {
                 if (voiceJob === mine) showPill("Cancelled — nothing was typed.", Look.Kind.INFO, 3000)
                 throw error
             } catch (error: Exception) {
-                showPill("Error: ${error.message}", Look.Kind.ERROR, errorMs(8000))
+                failedVoice = wav
+                showPill(
+                    "Could not write down what you said: ${error.message}\nYour recording is kept.",
+                    Look.Kind.ERROR,
+                    RETRY_MS,
+                    listOf(
+                        PillAction("Try again") { failedVoice?.let(::transcribe) },
+                        PillAction("Discard") { failedVoice = null },
+                    ),
+                )
             } finally {
                 if (voiceJob === mine) {
                     setWorking(job?.isActive == true)
@@ -499,13 +522,17 @@ class FixAccessibilityService : AccessibilityService() {
     /** How long a "done" message stays, from the settings. */
     private fun doneMs(): Long = Store.settings.toastSeconds.coerceIn(Settings.TOAST_SECONDS) * 1000L
 
+    /** Errors with a "Try again" button stay long enough to reach it. */
+    private val RETRY_MS = 20_000L
+
     /** Errors stay at least as long as they take to read. */
     private fun errorMs(atLeast: Long): Long = maxOf(atLeast, doneMs())
 
     /** A "done" message for results that were applied outside this service. */
     fun showMessage(message: String) = showPill(message, Look.Kind.SUCCESS, doneMs())
 
-    private fun showPill(message: String, kind: Look.Kind, durationMs: Long, onTap: (() -> Unit)? = null) {
+    /** The status message near the buttons. `actions` adds buttons such as "Try again" under the text. */
+    private fun showPill(message: String, kind: Look.Kind, durationMs: Long, actions: List<PillAction> = emptyList()) {
         if (instance !== this) return
         removePill()
         val settings = Store.settings
@@ -513,19 +540,14 @@ class FixAccessibilityService : AccessibilityService() {
         val textSize = settings.toastTextSize.coerceIn(Settings.TOAST_TEXT_SIZES)
         fun scaled(value: Int): Int = dp(value) * textSize / 14
         val metrics = resources.displayMetrics
-        val view = TextView(this).apply {
+        val faint = (look.text and 0x00FFFFFF) or 0x33000000
+        val label = TextView(this).apply {
             text = message
             setTextColor(look.text)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, textSize.toFloat())
             maxLines = 5
             ellipsize = TextUtils.TruncateAt.END
-            maxWidth = metrics.widthPixels - dp(32)
-            setPadding(scaled(14), scaled(9), scaled(14), scaled(9))
-            background = GradientDrawable().apply {
-                cornerRadius = scaled(14).toFloat()
-                setColor(look.background)
-                if (look.dot != null) setStroke(dp(1), (look.text and 0x00FFFFFF) or 0x33000000)
-            }
+            maxWidth = metrics.widthPixels - dp(32) - scaled(28)
             if (look.dot != null) {
                 val dot = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
@@ -536,15 +558,51 @@ class FixAccessibilityService : AccessibilityService() {
                 compoundDrawablePadding = scaled(8)
             }
         }
-        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        if (onTap == null) {
-            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        } else {
-            view.setOnClickListener {
-                removePill()
-                onTap()
+        val view = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(scaled(14), scaled(9), scaled(14), scaled(9))
+            background = GradientDrawable().apply {
+                cornerRadius = scaled(14).toFloat()
+                setColor(look.background)
+                if (look.dot != null) setStroke(dp(1), faint)
             }
+            addView(label)
         }
+        if (actions.isNotEmpty()) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                setPadding(0, scaled(8), 0, 0)
+            }
+            for ((index, action) in actions.withIndex()) {
+                val button = TextView(this).apply {
+                    text = action.label
+                    setTextColor(look.text)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, textSize.toFloat())
+                    paint.isFakeBoldText = true
+                    gravity = Gravity.CENTER
+                    minHeight = dp(40)
+                    setPadding(scaled(14), scaled(6), scaled(14), scaled(6))
+                    background = GradientDrawable().apply {
+                        cornerRadius = scaled(10).toFloat()
+                        // The first button is the main one: filled. The others are outlined.
+                        if (index == 0) setColor(faint)
+                        setStroke(dp(1), (look.text and 0x00FFFFFF) or 0x66000000)
+                    }
+                    setOnClickListener {
+                        removePill()
+                        action.onTap()
+                    }
+                }
+                val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                if (index > 0) params.marginStart = scaled(8)
+                row.addView(button, params)
+            }
+            view.addView(row)
+        }
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        // A message without buttons lets taps pass through to the app below.
+        if (actions.isEmpty()) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, flags, PixelFormat.TRANSLUCENT,
@@ -566,7 +624,7 @@ class FixAccessibilityService : AccessibilityService() {
                 val size = anchor?.height ?: dp(48)
                 val bubbleY = anchor?.y ?: (metrics.heightPixels * 0.36f).toInt()
                 val micY = micParams?.y ?: bubbleY
-                params.y = if (bubbleY > metrics.heightPixels * 0.6f) maxOf(dp(32), minOf(bubbleY, micY) - dp(120))
+                params.y = if (bubbleY > metrics.heightPixels * 0.6f) maxOf(dp(32), minOf(bubbleY, micY) - dp(if (actions.isEmpty()) 120 else 190))
                 else maxOf(bubbleY, micY) + size + dp(8)
             }
         }
@@ -644,6 +702,16 @@ class FixAccessibilityService : AccessibilityService() {
         handler.postDelayed({ launchAction(retry.target, retry.action, retry.context, override) }, 250)
     }
 
+    /** "Try again" in the error message: the same action, text and model. */
+    private fun retrySame() {
+        val retry = pendingRetry
+        if (retry == null) {
+            showPill("This retry expired. Run the action again.", Look.Kind.ERROR, errorMs(4000))
+            return
+        }
+        launchAction(retry.target, retry.action, retry.context, null)
+    }
+
     /** Writes a result the user reviewed and edited in the panel. */
     fun applyReviewed(sourceText: String, resultText: String, action: String, tokens: Tokens?, responseTimeMs: Long) {
         val target = menuTarget ?: return
@@ -677,14 +745,13 @@ class FixAccessibilityService : AccessibilityService() {
                 if (job === mine) showPill("Cancelled — your text was left unchanged.", Look.Kind.INFO, 3000)
                 throw error
             } catch (error: Exception) {
-                if (AiClient.isRetryable(error)) {
-                    pendingRetry = PendingRetry(target, action, context)
-                    showPill("${error.message}\nTap here to retry with another model.", Look.Kind.ERROR, 15000) {
-                        openSheet(ActionsActivity.MODE_RETRY, true)
-                    }
-                } else {
-                    showPill("Error: ${error.message}", Look.Kind.ERROR, errorMs(8000))
+                pendingRetry = PendingRetry(target, action, context)
+                val actions = buildList {
+                    add(PillAction("Try again") { retrySame() })
+                    // Busy or slow: another model often works straight away.
+                    if (AiClient.isRetryable(error)) add(PillAction("Other model") { openSheet(ActionsActivity.MODE_RETRY, true) })
                 }
+                showPill("Error: ${error.message}\nYour text was left unchanged.", Look.Kind.ERROR, RETRY_MS, actions)
             } finally {
                 if (job === mine) {
                     setWorking(voiceJob?.isActive == true)
