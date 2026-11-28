@@ -211,8 +211,12 @@ fun SettingsTab() {
                 OutlinedButton(onClick = { context.openUrl("https://github.com/SanekxArcs/fix-errors-ex") }) { Text("GitHub") }
                 OutlinedButton(onClick = { context.openUrl("https://buymeacoffee.com/sanekxarcs") }) { Text("Buy me a coffee") }
             }
-            Muted("Version ${BuildConfig.VERSION_NAME}. Changes are saved automatically.")
+            Muted("Changes are saved automatically.")
         }
+
+        // ── Updates ──────────────────────────────────────────────────────────
+        SectionHeader("Updates", "New versions come from GitHub, not Google Play.")
+        SectionCard { UpdateSection() }
         Spacer(Modifier.height(8.dp))
     }
 }

@@ -17,6 +17,13 @@ fun signingValue(name: String): String? =
 
 val releaseStoreFile = signingValue("storeFile")
 
+// On GitHub Actions a tag like v1.2.3 sets the version: versionName 1.2.3 and
+// versionCode 10203. Android only installs an update with a higher versionCode,
+// so the in-app updater depends on this. Local builds use the defaults below.
+val tagVersion = System.getenv("GITHUB_REF_NAME")
+    ?.let { Regex("""^v(\d+)\.(\d+)\.(\d+)$""").matchEntire(it) }
+    ?.destructured?.let { (major, minor, patch) -> Triple(major.toInt(), minor.toInt(), patch.toInt()) }
+
 android {
     namespace = "com.sanekxarcs.fixerrors"
     compileSdk = 37
@@ -25,8 +32,8 @@ android {
         applicationId = "com.sanekxarcs.fixerrors"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = tagVersion?.let { (major, minor, patch) -> major * 10000 + minor * 100 + patch } ?: 2
+        versionName = tagVersion?.let { (major, minor, patch) -> "$major.$minor.$patch" } ?: "1.1.0"
     }
 
     signingConfigs {

@@ -4,6 +4,8 @@ import com.sanekxarcs.fixerrors.core.Actions
 import com.sanekxarcs.fixerrors.core.Learning
 import com.sanekxarcs.fixerrors.core.Mistakes
 import com.sanekxarcs.fixerrors.core.TextOps
+import com.sanekxarcs.fixerrors.update.Updater
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -77,5 +79,15 @@ class CoreTest {
         assertEquals(" see you" to "Hi, see you", TextOps.insertAt("Hi,", 3, 3, "see you"))
         assertEquals("new " to "a new car", TextOps.insertAt("a old car", 2, 6, "new"))
         assertEquals("fine" to "I am fine.", TextOps.insertAt("I am .", 5, 5, "fine"))
+    }
+
+    @Test
+    fun updaterComparesVersionsNumberByNumber() {
+        assertTrue(Updater.isNewer("1.2.0", "1.1.0"))
+        assertTrue(Updater.isNewer("1.10.0", "1.9.3"))
+        assertTrue(Updater.isNewer("2.0", "1.99.99"))
+        assertFalse(Updater.isNewer("1.1.0", "1.1.0"))
+        assertFalse(Updater.isNewer("1.1", "1.1.0"))
+        assertFalse(Updater.isNewer("1.0.9", "1.1.0"))
     }
 }
