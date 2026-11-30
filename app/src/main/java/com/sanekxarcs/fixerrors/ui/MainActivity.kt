@@ -1,5 +1,6 @@
 package com.sanekxarcs.fixerrors.ui
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -28,15 +29,36 @@ import com.sanekxarcs.fixerrors.data.Store
 import com.sanekxarcs.fixerrors.service.FixAccessibilityService
 
 class MainActivity : ComponentActivity() {
+
+    companion object {
+        /** The tab to open on, by its index in the bottom bar. */
+        const val EXTRA_TAB = "tab"
+        const val TAB_PROMPTS = 3
+    }
+
+    /** A tab asked for by the intent that opened or reopened the app. */
+    private var requestedTab by mutableStateOf<Int?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         Store.init(applicationContext)
+        if (savedInstanceState == null) readTab(intent)
         setContent {
             FixTheme {
-                MainScreen()
+                MainScreen(requestedTab) { requestedTab = null }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        readTab(intent)
+    }
+
+    private fun readTab(intent: Intent?) {
+        val tab = intent?.getIntExtra(EXTRA_TAB, -1) ?: -1
+        if (tab in TABS.indices) requestedTab = tab
     }
 }
 
@@ -51,12 +73,18 @@ private val TABS = listOf(
 )
 
 @Composable
-private fun MainScreen() {
+private fun MainScreen(requestedTab: Int?, onTabShown: () -> Unit) {
     // A first launch starts on Settings: nothing works before the key and the button are set up.
     val needsSetup = remember {
         Store.settings.let { it.aiProvider == "gemini" && it.geminiApiKey.isBlank() }
     }
     var tab by rememberSaveable { mutableIntStateOf(if (needsSetup) 4 else 0) }
+    LaunchedEffect(requestedTab) {
+        if (requestedTab != null) {
+            tab = requestedTab
+            onTabShown()
+        }
+    }
 
     Scaffold(
         bottomBar = {

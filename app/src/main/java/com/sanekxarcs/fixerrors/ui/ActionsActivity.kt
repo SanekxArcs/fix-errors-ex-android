@@ -95,6 +95,16 @@ class ActionsActivity : ComponentActivity() {
         }
     }
 
+    /** Leaves the panel for the app itself, on the Prompts tab, to change a prompt. */
+    private fun openApp() {
+        val intent = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(MainActivity.EXTRA_TAB, MainActivity.TAB_PROMPTS)
+        runCatching { startActivity(intent) }
+            .onFailure { toast("Could not open Fix Errors AI.", long = false) }
+        finish()
+    }
+
     private fun finishWithText(text: String) {
         setResult(Activity.RESULT_OK, Intent().putExtra(Intent.EXTRA_PROCESS_TEXT, text))
         finish()
@@ -173,6 +183,7 @@ class ActionsActivity : ComponentActivity() {
                     onReview = { screen = Screen.Review(Actions.FIX_GRAMMAR, true, null) },
                     onReply = { screen = Screen.Reply },
                     onAction = { runDirect(it) },
+                    onOpenApp = ::openApp,
                 )
 
                 is Screen.Working -> Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -306,7 +317,7 @@ private fun MenuItem(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun MenuScreen(text: String, onReview: () -> Unit, onReply: () -> Unit, onAction: (String) -> Unit) {
+private fun MenuScreen(text: String, onReview: () -> Unit, onReply: () -> Unit, onAction: (String) -> Unit, onOpenApp: () -> Unit) {
     SheetTitle("AI Text Tools", "Pick what to do with this text.")
     TextPreview(text)
     Column {
@@ -317,6 +328,8 @@ private fun MenuScreen(text: String, onReview: () -> Unit, onReply: () -> Unit, 
             val label = Store.actionLabel(action.id)
             if (action.id == Actions.REPLY_ASSIST) MenuItem("$label…", onReply) else MenuItem(label) { onAction(action.id) }
         }
+        HorizontalDivider()
+        MenuItem("Open the app to edit prompts", onOpenApp)
     }
 }
 
